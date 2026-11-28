@@ -1472,19 +1472,20 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @param int        $httpCode HTTP status code (4xx or 5xx)
      * @param array|null $data     Decoded JSON error response body (may be null if response was not valid JSON)
      *
-     * @throws AuthenticationException When the API key is invalid or missing (HTTP 401)
+     * @throws AuthenticationException When the API key is invalid, missing or blocked (HTTP 401, or 400/403 naming the key)
      * @throws RateLimitException      When quota or rate limits are exceeded (HTTP 429)
      * @throws ProviderException       For all other API errors (HTTP 4xx/5xx)
      */
     protected function throwForStatusCode(int $httpCode, ?array $data): never
     {
-        $errorMessage = $data['error']['message'] ?? 'Unknown error';
+        $body = $this->errorBodyIn($data);
+        $error = is_array($body['error'] ?? null) ? $body['error'] : [];
 
-        if ($httpCode === 401) {
+        if ($httpCode === 401 || $this->isAboutTheKey($error)) {
             throw new AuthenticationException(
                 $this->getName(),
                 $httpCode,
-                $data,
+                $body,
             );
         }
 
@@ -1492,16 +1493,50 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
             throw new RateLimitException(
                 $this->getName(),
                 statusCode: $httpCode,
-                responseBody: $data,
+                responseBody: $body,
             );
         }
 
         throw new ProviderException(
-            "Google API error ({$httpCode}): {$errorMessage}",
+            sprintf('Google API error (%d): %s', $httpCode, is_string($error['message'] ?? null) ? $error['message'] : 'Unknown error'),
             $this->getName(),
             $httpCode,
-            $data,
+            $body,
         );
+    }
+
+    /**
+     * The error object of a response. Some endpoints send it on its own and some wrap it in a
+     * one-element list.
+     *
+     * @param array<array-key, mixed>|null $data
+     *
+     * @return array<array-key, mixed>|null
+     */
+    private function errorBodyIn(?array $data): ?array
+    {
+        return is_array($data[0] ?? null) ? $data[0] : $data;
+    }
+
+    /**
+     * Whether Google refused the request because of the API key. It answers a wrong key with
+     * 400 and a blocked one with 403, and names the key in the error's details.
+     *
+     * @param array<array-key, mixed> $error
+     */
+    private function isAboutTheKey(array $error): bool
+    {
+        if (($error['status'] ?? null) === 'UNAUTHENTICATED') {
+            return true;
+        }
+
+        foreach (is_array($error['details'] ?? null) ? $error['details'] : [] as $detail) {
+            if (is_array($detail) && str_starts_with((string) ($detail['reason'] ?? ''), 'API_KEY_')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1537,16 +1572,36 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
 
         curl_exec($ch);
 
-        // Parse SSE events
-        $lines = explode("\n", $buffer);
-        foreach ($lines as $line) {
+        yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), $buffer);
+    }
+
+    /**
+     * The events of a streamed response, or the error the API answered with instead.
+     *
+     * @return Generator<int, array<array-key, mixed>>
+     *
+     * @throws AuthenticationException When the API key is rejected
+     * @throws RateLimitException      When rate limits are exceeded
+     * @throws ProviderException       For any other refusal
+     */
+    protected function eventsIn(int $httpCode, string $body): Generator
+    {
+        if ($httpCode >= 400) {
+            $refusal = json_decode($body, true);
+            $this->throwForStatusCode($httpCode, is_array($refusal) ? $refusal : null);
+        }
+
+        foreach (explode("\n", $body) as $line) {
             $line = trim($line);
-            if (str_starts_with($line, 'data: ')) {
-                $json = substr($line, 6);
-                $event = json_decode($json, true);
-                if ($event !== null) {
-                    yield $event;
-                }
+
+            if (!str_starts_with($line, 'data: ')) {
+                continue;
+            }
+
+            $event = json_decode(substr($line, 6), true);
+
+            if (is_array($event)) {
+                yield $event;
             }
         }
     }
