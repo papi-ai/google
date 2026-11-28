@@ -1572,11 +1572,12 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
 
         curl_exec($ch);
 
-        yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), $buffer);
+        yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), curl_error($ch), $buffer);
     }
 
     /**
-     * The events of a streamed response, or the error the API answered with instead.
+     * The events of a streamed response, or the failure that came in their place: a request
+     * that never reached the API, or one it refused.
      *
      * @return Generator<int, array<array-key, mixed>>
      *
@@ -1584,8 +1585,12 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws RateLimitException      When rate limits are exceeded
      * @throws ProviderException       For any other refusal
      */
-    protected function eventsIn(int $httpCode, string $body): Generator
+    protected function eventsIn(int $httpCode, string $transportError, string $body): Generator
     {
+        if ($transportError !== '') {
+            throw new RuntimeException("Google API request failed: {$transportError}");
+        }
+
         if ($httpCode >= 400) {
             $refusal = json_decode($body, true);
             $this->throwForStatusCode($httpCode, is_array($refusal) ? $refusal : null);

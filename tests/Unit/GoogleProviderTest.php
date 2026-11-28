@@ -66,9 +66,9 @@ class TestableGoogleProvider extends GoogleProvider
         $this->throwForStatusCode($httpCode, $data);
     }
 
-    public function callEventsIn(int $httpCode, string $body): array
+    public function callEventsIn(int $httpCode, string $body, string $transportError = ''): array
     {
-        return iterator_to_array($this->eventsIn($httpCode, $body), false);
+        return iterator_to_array($this->eventsIn($httpCode, $transportError, $body), false);
     }
 }
 
@@ -257,6 +257,11 @@ describe('GoogleProvider', function () {
                 ->toThrow(PapiAI\Core\Exception\AuthenticationException::class);
             expect(fn () => $this->provider->callEventsIn(503, 'upstream connect error'))
                 ->toThrow(PapiAI\Core\Exception\ProviderException::class, 'Google API error (503): Unknown error');
+        });
+
+        it('throws when a streamed request never reached the API', function () {
+            expect(fn () => $this->provider->callEventsIn(0, '', 'Could not resolve host'))
+                ->toThrow(RuntimeException::class, 'Google API request failed: Could not resolve host');
         });
 
         it('reads the events of a stream that was accepted', function () {
