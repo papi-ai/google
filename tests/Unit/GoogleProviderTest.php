@@ -65,6 +65,11 @@ class TestableGoogleProvider extends GoogleProvider
     {
         $this->throwForStatusCode($httpCode, $data);
     }
+
+    public function callEventsIn(int $httpCode, string $body, string $transportError = ''): array
+    {
+        return iterator_to_array($this->eventsIn($httpCode, $transportError, $body), false);
+    }
 }
 
 describe('GoogleProvider', function () {
@@ -191,6 +196,80 @@ describe('GoogleProvider', function () {
     });
 
     describe('error mapping', function () {
+        beforeEach(function () {
+            $this->wrongKey = ['error' => [
+                'code' => 400,
+                'message' => 'API key not valid. Please pass a valid API key.',
+                'status' => 'INVALID_ARGUMENT',
+                'details' => [['@type' => 'type.googleapis.com/google.rpc.ErrorInfo', 'reason' => 'API_KEY_INVALID', 'domain' => 'googleapis.com']],
+            ]];
+        });
+
+        it('reports a wrong key as an authentication failure, though Google answers 400 in a list', function () {
+            try {
+                $this->provider->callThrowForStatusCode(400, [$this->wrongKey]);
+            } catch (PapiAI\Core\Exception\AuthenticationException $rejected) {
+            }
+
+            expect($rejected->statusCode)->toBe(400);
+            expect($rejected->responseBody['error']['message'])->toBe('API key not valid. Please pass a valid API key.');
+        });
+
+        it('reports a wrong key the same way when the error is not wrapped in a list', function () {
+            expect(fn () => $this->provider->callThrowForStatusCode(400, $this->wrongKey))
+                ->toThrow(PapiAI\Core\Exception\AuthenticationException::class);
+        });
+
+        it('reports an unauthenticated or key-blocked request as an authentication failure', function (int $httpCode, array $error) {
+            expect(fn () => $this->provider->callThrowForStatusCode($httpCode, [['error' => $error]]))
+                ->toThrow(PapiAI\Core\Exception\AuthenticationException::class);
+        })->with([
+            'status UNAUTHENTICATED' => [401, ['message' => 'Request had invalid authentication credentials.', 'status' => 'UNAUTHENTICATED']],
+            'a key barred from the API' => [403, ['message' => 'Requests to this API are blocked.', 'status' => 'PERMISSION_DENIED', 'details' => [['reason' => 'API_KEY_SERVICE_BLOCKED']]]],
+        ]);
+
+        it('gives Google\'s own message for any other error that arrives in a list', function () {
+            $body = [['error' => ['code' => 400, 'message' => 'Invalid JSON payload received.', 'status' => 'INVALID_ARGUMENT']]];
+
+            expect(fn () => $this->provider->callThrowForStatusCode(400, $body))
+                ->toThrow(PapiAI\Core\Exception\ProviderException::class, 'Google API error (400): Invalid JSON payload received.');
+        });
+
+        it('does not take a permission error about something else for a bad key', function () {
+            $body = ['error' => ['code' => 403, 'message' => 'The caller does not have permission.', 'status' => 'PERMISSION_DENIED']];
+
+            try {
+                $this->provider->callThrowForStatusCode(403, $body);
+            } catch (PapiAI\Core\Exception\ProviderException $refused) {
+            }
+
+            expect($refused)->not->toBeInstanceOf(PapiAI\Core\Exception\AuthenticationException::class);
+            expect($refused->getMessage())->toBe('Google API error (403): The caller does not have permission.');
+        });
+
+        it('reports a rate limit that arrives in a list', function () {
+            expect(fn () => $this->provider->callThrowForStatusCode(429, [['error' => ['message' => 'Quota exceeded']]]))
+                ->toThrow(PapiAI\Core\Exception\RateLimitException::class);
+        });
+
+        it('throws for a streamed request the API refused, where it used to yield nothing', function () {
+            expect(fn () => $this->provider->callEventsIn(400, json_encode([$this->wrongKey])))
+                ->toThrow(PapiAI\Core\Exception\AuthenticationException::class);
+            expect(fn () => $this->provider->callEventsIn(503, 'upstream connect error'))
+                ->toThrow(PapiAI\Core\Exception\ProviderException::class, 'Google API error (503): Unknown error');
+        });
+
+        it('throws when a streamed request never reached the API', function () {
+            expect(fn () => $this->provider->callEventsIn(0, '', 'Could not resolve host'))
+                ->toThrow(RuntimeException::class, 'Google API request failed: Could not resolve host');
+        });
+
+        it('reads the events of a stream that was accepted', function () {
+            $body = "event: content.delta\ndata: {\"text\":\"Hel\"}\n\ndata: {\"text\":\"lo\"}\n\ndata: not json\n";
+
+            expect($this->provider->callEventsIn(200, $body))->toBe([['text' => 'Hel'], ['text' => 'lo']]);
+        });
+
         it('throws AuthenticationException for 401', function () {
             expect(fn () => $this->provider->callThrowForStatusCode(401, ['error' => ['message' => 'Invalid API key']]))
                 ->toThrow(PapiAI\Core\Exception\AuthenticationException::class);

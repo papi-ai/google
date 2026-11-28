@@ -150,6 +150,13 @@ file_put_contents('edited.jpg', base64_decode($result['images'][0]['data']));
 echo $result['text']; // any commentary the model returned alongside the image
 ```
 
+## Errors
+
+A request the API refuses throws, for streaming too: `RateLimitException` for a 429,
+`AuthenticationException` when the key is wrong, missing or blocked (Google answers a wrong key
+with a 400, not a 401), and `ProviderException` for anything else, with Google's own message.
+The decoded error is on the exception's `responseBody`.
+
 ## Creating It by Name
 
 An application that picks its provider from configuration can build this one without naming
