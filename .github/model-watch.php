@@ -18,8 +18,8 @@ use PapiAI\Google\GeminiModel;
  * Compares the model IDs this package ships against what the provider currently serves.
  *
  * Deliberately dependency-free and run outside the test suite: it talks to the network, so it must
- * never be able to fail CI on a PR. Exits non-zero only when a live model ID has gone, which is
- * what opens the issue.
+ * never be able to fail CI on a PR. Exits non-zero only when a live model ID has gone or has been
+ * given a shutdown date, which is what opens the issue.
  *
  * Constants marked @deprecated are expected to be missing and are reported without failing: we keep
  * them on purpose so callers get a deprecation note rather than an undefined-constant fatal.
@@ -100,7 +100,65 @@ foreach ($shipped as $name => $entry) {
     $entry['deprecated'] ? $missingDeprecated[] = $label : $missingLive[] = $label;
 }
 
-printf("Checked %d shipped model IDs against %d served by the provider.\n\n", count($shipped), count($served));
+// The published lists cannot show a shutdown on their own: Google goes on naming a retired ID there,
+// in the very notice that announces its retirement. Its deprecations page gives each model's
+// shutdown date, so a shipped model that has one there and is not marked deprecated is reported too.
+$deprecationsUrl = 'https://aistudio.google.com/docs/deprecations.md';
+$deprecations = @file_get_contents($deprecationsUrl);
+
+if ($deprecations === false) {
+    fwrite(STDERR, "Could not reach {$deprecationsUrl}. Our connectivity is not evidence of a retirement.\n");
+
+    exit(0);
+}
+
+// A row of that page is four bullets: the ID, its release date, its shutdown date and what to use instead.
+preg_match_all('/^\s*\* `(?P<id>[^`\n]+)`[^\n]*\n\s*\* [^\n]*\n\s*\* (?P<shutdown>[^\n]*)\n\s*\* (?P<instead>[^\n]*)/m', $deprecations, $rows, PREG_SET_ORDER);
+
+if (count($rows) < 5) {
+    echo "The deprecations page no longer parses into rows, so a shutdown cannot be seen from here.\n";
+    echo "Update the parser in .github/model-watch.php.\n";
+
+    exit(1);
+}
+
+/** @var array<string, array{on: int, instead: string}> $shutdowns */
+$shutdowns = [];
+
+foreach ($rows as $row) {
+    $on = strtotime(trim($row['shutdown']));
+
+    if ($on !== false) {
+        $shutdowns[$row['id']] = ['on' => $on, 'instead' => trim($row['instead'])];
+    }
+}
+
+$shuttingDown = [];
+
+foreach ($shipped as $name => $entry) {
+    $shutdown = $shutdowns[$entry['value']] ?? null;
+
+    if ($shutdown === null || $entry['deprecated']) {
+        continue;
+    }
+
+    $shuttingDown[] = sprintf(
+        '%s (%s) %s %s%s. Google names: %s',
+        $name,
+        $entry['value'],
+        $shutdown['on'] < time() ? 'was shut down on' : 'shuts down on',
+        date('j F Y', $shutdown['on']),
+        $entry['isDefault'] ? ' <- USED AS A DEFAULT' : '',
+        $shutdown['instead'],
+    );
+}
+
+printf(
+    "Checked %d shipped model IDs against %d served by the provider and %d shutdown dates.\n\n",
+    count($shipped),
+    count($served),
+    count($shutdowns),
+);
 
 if ($missingDeprecated !== []) {
     echo "Already deprecated, so expected to be gone:\n  " . implode("\n  ", $missingDeprecated) . "\n\n";
@@ -114,15 +172,22 @@ foreach ($shipped as $name => $entry) {
     }
 }
 
-if ($missingLive === []) {
-    echo "Every live model ID still appears in Google's published list.\n";
+if ($missingLive === [] && $shuttingDown === []) {
+    echo "Every live model ID still appears in Google's published list, and none has a shutdown date.\n";
 
     exit(0);
 }
 
 // Failing only on the unacknowledged case makes this self-clearing: mark the constant
 // @deprecated, and the job goes green again on the next run.
-echo "NO LONGER PUBLISHED, and not marked deprecated:\n  " . implode("\n  ", $missingLive) . "\n\n";
+if ($missingLive !== []) {
+    echo "NO LONGER PUBLISHED, and not marked deprecated:\n  " . implode("\n  ", $missingLive) . "\n\n";
+}
+
+if ($shuttingDown !== []) {
+    echo "GIVEN A SHUTDOWN DATE BY GOOGLE, and not marked deprecated:\n  " . implode("\n  ", $shuttingDown) . "\n\n";
+}
+
 echo "Mark each one @deprecated with its shutdown date, and repoint anything used as a default.\n";
 
 exit(1);

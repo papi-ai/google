@@ -43,12 +43,17 @@ enum GeminiModel: string
     case Flash35 = 'gemini-3.5-flash';
     case Flash35Lite = 'gemini-3.5-flash-lite';
     case Pro31 = 'gemini-3.1-pro-preview';
+    /** @deprecated Shutdown date 7 May 2027. Use Flash35Lite. */
     case Flash31Lite = 'gemini-3.1-flash-lite';
     case Flash3 = 'gemini-3-flash-preview';
+    /** @deprecated From 1 December 2026 Google answers it with gemini-3.8-flash. Use Flash38. */
     case Pro25 = 'gemini-2.5-pro';
+    /** @deprecated From 1 December 2026 Google answers it with gemini-3.5-flash-lite. Use Flash35Lite. */
     case Flash25 = 'gemini-2.5-flash';
     case Flash25Lite = 'gemini-2.5-flash-lite';
+    /** @deprecated Shut down 1 June 2026; requests fail. Use Flash36. */
     case Flash20 = 'gemini-2.0-flash';
+    /** @deprecated Shut down 1 June 2026; requests fail. Use Flash35Lite. */
     case Flash20Lite = 'gemini-2.0-flash-lite';
     /** @deprecated Shut down 9 March 2026; the alias now redirects to gemini-3.1-pro-preview. */
     case Pro3 = 'gemini-3-pro-preview';
@@ -61,8 +66,10 @@ enum GeminiModel: string
     case Flash31Image = 'gemini-3.1-flash-image';
     case Flash31LiteImage = 'gemini-3.1-flash-lite-image';
     case Pro3Image = 'gemini-3-pro-image';
+    /** @deprecated Shutdown date 15 March 2027. Use Flash31LiteImage. */
     case Flash25Image = 'gemini-2.5-flash-image';
     case Embedding2 = 'gemini-embedding-2';
+    /** @deprecated Shutdown date 14 May 2028. Use Embedding2. */
     case Embedding001 = 'gemini-embedding-001';
     /** @deprecated Imagen shut down 17 August 2026. Use Flash31Image. */
     case Imagen4 = 'imagen-4.0-generate-001';
@@ -126,12 +133,14 @@ enum GeminiModel: string
     }
 
     /**
-     * Whether Google has retired this model.
+     * Whether Google has retired this model, or has published the date on which it will.
      */
     public function isDeprecated(): bool
     {
         return match ($this) {
             self::Pro3, self::Pro15, self::Flash15, self::Flash35, self::Flash37,
+            self::Flash20, self::Flash20Lite, self::Pro25, self::Flash25, self::Flash31Lite,
+            self::Flash25Image, self::Embedding001,
             self::Imagen4, self::Imagen4Ultra, self::Imagen4Fast, self::ImagenEdit,
             self::Veo31, self::Veo31Lite, self::Veo3, self::Veo2 => true,
             default => false,
@@ -145,6 +154,11 @@ enum GeminiModel: string
     {
         return match ($this) {
             self::Pro3 => '2026-03-09',
+            self::Flash20, self::Flash20Lite => '2026-06-01',
+            self::Pro25, self::Flash25 => '2026-12-01',
+            self::Flash25Image => '2027-03-15',
+            self::Flash31Lite => '2027-05-07',
+            self::Embedding001 => '2028-05-14',
             self::Imagen4, self::Imagen4Ultra, self::Imagen4Fast => '2026-08-17',
             self::Veo3, self::Veo2 => '2026-06-30',
             self::Veo31, self::Veo31Lite => '2026-10-22',
@@ -159,6 +173,11 @@ enum GeminiModel: string
     {
         return match ($this) {
             self::Pro3 => self::Pro31,
+            self::Flash20 => self::Flash36,
+            self::Pro25 => self::Flash38,
+            self::Flash20Lite, self::Flash25, self::Flash31Lite => self::Flash35Lite,
+            self::Flash25Image => self::Flash31LiteImage,
+            self::Embedding001 => self::Embedding2,
             self::Imagen4, self::Imagen4Ultra, self::Imagen4Fast, self::ImagenEdit => self::Flash31Image,
             self::Veo31, self::Veo31Lite, self::Veo3, self::Veo2 => self::Omni12Flash,
             default => null,

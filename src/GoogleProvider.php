@@ -57,15 +57,14 @@ use RuntimeException;
  *
  * Gemini 3.x:
  *   - gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite
- *   - gemini-3.1-pro-preview, gemini-3.1-flash-lite, gemini-3-flash-preview
+ *   - gemini-3.1-pro-preview, gemini-3-flash-preview
  *
  * Gemini 2.x:
- *   - gemini-2.5-pro, gemini-2.5-flash, gemini-2.5-flash-lite
- *   - gemini-2.0-flash, gemini-2.0-flash-lite
+ *   - gemini-2.5-flash-lite
  *
  * Image generation and editing:
  *   - gemini-3.1-flash-image, gemini-3.1-flash-lite-image
- *   - gemini-3-pro-image, gemini-2.5-flash-image
+ *   - gemini-3-pro-image, gemini-nano-banana-2.1
  *
  * Video generation:
  *   - gemini-omni-1.2-flash
@@ -99,13 +98,18 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     public const MODEL_3_1_PRO = GeminiModel::Pro31->value;
     /** @deprecated Shut down 9 March 2026; the alias now redirects to gemini-3.1-pro-preview. */
     public const MODEL_3_0_PRO = GeminiModel::Pro3->value;
+    /** @deprecated Shutdown date 7 May 2027. Use MODEL_3_5_FLASH_LITE. */
     public const MODEL_3_1_FLASH_LITE = GeminiModel::Flash31Lite->value;
     public const MODEL_3_FLASH = GeminiModel::Flash3->value;
     public const MODEL_3_PRO_IMAGE = GeminiModel::Pro3Image->value;
+    /** @deprecated From 1 December 2026 Google answers it with gemini-3.8-flash. Use MODEL_3_8_FLASH. */
     public const MODEL_2_5_PRO = GeminiModel::Pro25->value;
+    /** @deprecated From 1 December 2026 Google answers it with gemini-3.5-flash-lite. Use MODEL_3_5_FLASH_LITE. */
     public const MODEL_2_5_FLASH = GeminiModel::Flash25->value;
     public const MODEL_2_5_FLASH_LITE = GeminiModel::Flash25Lite->value;
+    /** @deprecated Shut down 1 June 2026; requests fail. Use MODEL_3_6_FLASH. */
     public const MODEL_2_0_FLASH = GeminiModel::Flash20->value;
+    /** @deprecated Shut down 1 June 2026; requests fail. Use MODEL_3_5_FLASH_LITE. */
     public const MODEL_2_0_FLASH_LITE = GeminiModel::Flash20Lite->value;
     /** @deprecated Retired; no longer published by Google. */
     public const MODEL_1_5_PRO = GeminiModel::Pro15->value;
@@ -117,8 +121,10 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     public const MODEL_NANO_BANANA_2_1 = GeminiModel::NanoBanana21->value;
     public const MODEL_3_1_FLASH_IMAGE = GeminiModel::Flash31Image->value;
     public const MODEL_3_1_FLASH_LITE_IMAGE = GeminiModel::Flash31LiteImage->value;
+    /** @deprecated Shutdown date 15 March 2027. Use MODEL_3_1_FLASH_LITE_IMAGE. */
     public const MODEL_2_5_FLASH_IMAGE = GeminiModel::Flash25Image->value;
     public const MODEL_EMBEDDING_2 = GeminiModel::Embedding2->value;
+    /** @deprecated Shutdown date 14 May 2028. Use MODEL_EMBEDDING_2. */
     public const MODEL_EMBEDDING_001 = GeminiModel::Embedding001->value;
 
     /** @deprecated Imagen shuts down 17 August 2026. Use MODEL_3_1_FLASH_IMAGE. */

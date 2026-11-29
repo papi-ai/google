@@ -4,9 +4,10 @@ name: Model watch
 # underneath us. That has now happened repeatedly and silently: the chat default was shut down in
 # March and nobody noticed until July, and the video default had been dead for a month.
 #
-# This job compares what we ship against Google's published model list and opens an issue when
-# something has gone. It reads the public documentation rather than the API, so it needs no
-# credential: a watchdog on a public repository must not depend on someone attaching a billable key.
+# This job compares what we ship against Google's published model lists and its deprecations page,
+# and opens an issue when something has gone or has been given a shutdown date. It reads the public
+# documentation rather than the API, so it needs no credential: a watchdog on a public repository
+# must not depend on someone attaching a billable key.
 
 on:
   schedule:
@@ -63,7 +64,7 @@ jobs:
               labels: ['model-watch'],
               body: [
                 'The scheduled model check failed, which means at least one model ID this package',
-                'ships is no longer listed by the provider.',
+                'ships is no longer listed by the provider, or has been given a shutdown date.',
                 '',
                 `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
                 '',
