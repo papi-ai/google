@@ -70,6 +70,16 @@ GoogleProvider::MODEL_EMBEDDING_001 // gemini-embedding-001
 
 Pass `dimensions` (768, 1536 or 3072) to truncate the vector.
 
+### Video Models
+
+```php
+GoogleProvider::MODEL_OMNI_1_2_FLASH // gemini-omni-1.2-flash (default)
+```
+
+The Veo constants are still here but every one of them is `@deprecated`: Google has shut Veo down
+on the Gemini API, the 3.1 previews on **22 October 2026**, and its `:predictLongRunning` endpoint
+has no successor. Gemini Omni replaces it.
+
 ## Image Generation
 
 Image generation and editing go through the Interactions API, asking for an image back through
@@ -121,6 +131,48 @@ $result = $provider->editImage(
 file_put_contents('edited.jpg', base64_decode($result['images'][0]['data']));
 echo $result['text'];
 ```
+
+## Video Generation
+
+```php
+$jobId = $provider->startVideo(
+    'A slow aerial shot over terraced vineyards at sunrise, soft golden light',
+    ['aspectRatio' => '16:9', 'durationSeconds' => 8],
+);
+
+// later, in this request or in another one
+$status = $provider->videoStatus($jobId);
+
+if ($status->isCompleted()) {
+    $provider->fetchVideo($jobId)->save('vineyards.mp4');
+} elseif ($status->isFailed()) {
+    echo $status->error;
+}
+```
+
+`startVideo()` returns within a second or two with the job's id, and Google makes the video in the
+background. `videoStatus()` reports the job as running, completed or failed, and `fetchVideo()`
+returns the clip of a completed one. `generateVideo()` does all three in one blocking call; it gives
+up after `pollTimeoutSeconds` (300 unless given) with the job's id in the message, and the job
+carries on.
+
+| Option | Accepts |
+|---|---|
+| `durationSeconds` | 3 to 15 whole seconds, 10 when left out |
+| `aspectRatio` | `16:9` (the default) or `9:16` |
+| `resolution` | `360p`, `720p` (the default), `1080p` or `4k` |
+| `image`, `imageMimeType` | A base64 image and its type (`image/png` unless given); the prompt says how to use it |
+| `model` | A video model of the Interactions API |
+| `fps` | 24 only, which is what Gemini Omni films at; any other value throws |
+| `negativePrompt` | Throws: say what to leave out in the prompt itself |
+
+A value Google refuses, such as a duration of 20, throws a `ProviderException` with Google's message.
+
+- Google stores a video job, prompt and clip included, until it expires: a day on the free tier and
+  55 days by default on the paid one.
+- The finished clip arrives inside the job, base64-encoded. `videoStatus()` on a completed job is
+  therefore as large a download as `fetchVideo()`, and reading a clip takes about three times its
+  size in memory.
 
 ## Capabilities
 

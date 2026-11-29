@@ -22,6 +22,7 @@ describe('GeminiModel', function () {
         expect(GoogleProvider::MODEL_4_CARBON)->toBe('gemini-4-carbon');
         expect(GoogleProvider::MODEL_EMBEDDING_2)->toBe('gemini-embedding-2');
         expect(GoogleProvider::IMAGEN_4)->toBe(GeminiModel::Imagen4->value);
+        expect(GoogleProvider::MODEL_OMNI_1_2_FLASH)->toBe(GeminiModel::Omni12Flash->value);
         expect(GoogleProvider::MODEL_VEO_3_1)->toBe(GeminiModel::Veo31->value);
     });
 
@@ -58,7 +59,11 @@ describe('GeminiModel', function () {
         expect(GeminiModel::Imagen4->isDeprecated())->toBeTrue();
         expect(GeminiModel::Imagen4->retiredOn())->toBe('2026-08-17');
         expect(GeminiModel::Imagen4->replacement())->toBe(GeminiModel::Flash31Image);
-        expect(GeminiModel::Veo2->replacement())->toBe(GeminiModel::Veo31);
+        expect(GeminiModel::Veo2->replacement())->toBe(GeminiModel::Omni12Flash);
+        expect(GeminiModel::Veo31->isDeprecated())->toBeTrue();
+        expect(GeminiModel::Veo31Lite->retiredOn())->toBe('2026-10-22');
+        expect(GeminiModel::Veo31->replacement())->toBe(GeminiModel::Omni12Flash);
+        expect(GeminiModel::Omni12Flash->isDeprecated())->toBeFalse();
         expect(GeminiModel::Flash38->isDeprecated())->toBeFalse();
     });
 });

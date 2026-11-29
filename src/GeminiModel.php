@@ -73,11 +73,14 @@ enum GeminiModel: string
     /** @deprecated Imagen 3 is already shut down. Use Flash31Image. */
     case ImagenEdit = 'imagen-3.0-capability-001';
 
+    case Omni12Flash = 'gemini-omni-1.2-flash';
+    /** @deprecated Shut down 22 October 2026; requests fail. Use Omni12Flash. */
     case Veo31 = 'veo-3.1-generate-preview';
+    /** @deprecated Shut down 22 October 2026; requests fail. Use Omni12Flash. */
     case Veo31Lite = 'veo-3.1-lite-generate-preview';
-    /** @deprecated Shut down 30 June 2026; requests fail. Use Veo31. */
+    /** @deprecated Shut down 30 June 2026; requests fail. Use Omni12Flash. */
     case Veo3 = 'veo-3.0-generate-001';
-    /** @deprecated Shut down 30 June 2026; requests fail. Use Veo31. */
+    /** @deprecated Shut down 30 June 2026; requests fail. Use Omni12Flash. */
     case Veo2 = 'veo-2.0-generate-001';
 
     /**
@@ -130,7 +133,7 @@ enum GeminiModel: string
         return match ($this) {
             self::Pro3, self::Pro15, self::Flash15, self::Flash35, self::Flash37,
             self::Imagen4, self::Imagen4Ultra, self::Imagen4Fast, self::ImagenEdit,
-            self::Veo3, self::Veo2 => true,
+            self::Veo31, self::Veo31Lite, self::Veo3, self::Veo2 => true,
             default => false,
         };
     }
@@ -144,6 +147,7 @@ enum GeminiModel: string
             self::Pro3 => '2026-03-09',
             self::Imagen4, self::Imagen4Ultra, self::Imagen4Fast => '2026-08-17',
             self::Veo3, self::Veo2 => '2026-06-30',
+            self::Veo31, self::Veo31Lite => '2026-10-22',
             default => null,
         };
     }
@@ -156,7 +160,7 @@ enum GeminiModel: string
         return match ($this) {
             self::Pro3 => self::Pro31,
             self::Imagen4, self::Imagen4Ultra, self::Imagen4Fast, self::ImagenEdit => self::Flash31Image,
-            self::Veo3, self::Veo2 => self::Veo31,
+            self::Veo31, self::Veo31Lite, self::Veo3, self::Veo2 => self::Omni12Flash,
             default => null,
         };
     }
