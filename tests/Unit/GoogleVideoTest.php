@@ -51,6 +51,11 @@ class TestableVideoProvider extends GoogleProvider
         return array_shift($this->jobResponses) ?? [];
     }
 
+    protected function deleteRequest(string $url): void
+    {
+        $this->urls[] = 'DELETE ' . $url;
+    }
+
     protected function pause(int $seconds): void
     {
         ++$this->pauseCalls;
@@ -256,6 +261,20 @@ describe('GoogleProvider video generation', function () {
 
             expect(fn () => $this->provider->fetchVideo('v1_job'))
                 ->toThrow(ProviderException::class, 'Google returned no video for job "v1_job".');
+        });
+    });
+
+    describe('deleteVideo', function () {
+        it('has Google delete the job it stored', function () {
+            $this->provider->deleteVideo('v1_job');
+
+            expect($this->provider->urls)->toBe(['DELETE https://generativelanguage.googleapis.com/v1beta/interactions/v1_job']);
+        });
+
+        it('keeps an id from reaching any other path', function () {
+            $this->provider->deleteVideo('../models?x=1');
+
+            expect($this->provider->urls[0])->toEndWith('/interactions/..%2Fmodels%3Fx%3D1');
         });
     });
 

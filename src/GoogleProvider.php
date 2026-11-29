@@ -482,7 +482,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * Start a video job on Gemini Omni and return its id at once.
      *
      * The job is a background interaction, which Google stores until it expires (a day on the free
-     * tier, 55 days by default on the paid one), prompt and video included.
+     * tier, 55 days by default on the paid one), prompt and video included. deleteVideo() removes it.
      *
      * @param string $prompt Descriptive text prompt for video generation
      * @param array{
@@ -555,9 +555,29 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
         return $this->videoJob($jobId)->video();
     }
 
+    /**
+     * Have Google delete a video job, with the prompt and the clip it stored for it.
+     *
+     * @param string $jobId The id returned by startVideo()
+     *
+     * @throws AuthenticationException When the API key is invalid, missing or blocked
+     * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
+     * @throws ProviderException       When the API returns any other error, such as an unknown id
+     * @throws RuntimeException        When the cURL request itself fails
+     */
+    public function deleteVideo(string $jobId): void
+    {
+        $this->deleteRequest($this->videoJobUrl($jobId));
+    }
+
     private function videoJob(string $jobId): VideoJob
     {
-        return new VideoJob($jobId, $this->getRequest($this->interactionsUrl() . '/' . rawurlencode($jobId)));
+        return new VideoJob($jobId, $this->getRequest($this->videoJobUrl($jobId)));
+    }
+
+    private function videoJobUrl(string $jobId): string
+    {
+        return $this->interactionsUrl() . '/' . rawurlencode($jobId);
     }
 
     /**
@@ -586,9 +606,36 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      */
     protected function getRequest(string $url): array
     {
+        return $this->sendWithoutABody($url, []);
+    }
+
+    /**
+     * Send a synchronous DELETE request to the Gemini API via cURL.
+     *
+     * Used to delete a video job. Protected so test doubles can stub it.
+     *
+     * @param string $url Full API endpoint URL
+     *
+     * @throws AuthenticationException When the API key is invalid (HTTP 401)
+     * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
+     * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
+     * @throws RuntimeException        When the cURL request itself fails
+     */
+    protected function deleteRequest(string $url): void
+    {
+        $this->sendWithoutABody($url, [CURLOPT_CUSTOMREQUEST => 'DELETE']);
+    }
+
+    /**
+     * @param array<int, mixed> $method The cURL options that pick the method, none for a GET
+     *
+     * @return array<array-key, mixed> The decoded answer, empty when Google sends none
+     */
+    private function sendWithoutABody(string $url, array $method): array
+    {
         $ch = curl_init($url);
 
-        curl_setopt_array($ch, [
+        curl_setopt_array($ch, $method + [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => [
                 'x-goog-api-key: ' . $this->apiKey,
@@ -603,13 +650,14 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
             throw new RuntimeException("Google API request failed: {$error}");
         }
 
-        $data = json_decode($response, true);
+        $data = json_decode((string) $response, true);
+        $data = is_array($data) ? $data : null;
 
         if ($httpCode >= 400) {
             $this->throwForStatusCode($httpCode, $data);
         }
 
-        return $data;
+        return $data ?? [];
     }
 
     /**
