@@ -191,7 +191,8 @@ carries on.
 A value Google refuses, such as a duration of 20, throws a `ProviderException` with Google's message.
 
 - Google stores a video job, prompt and clip included, until it expires: a day on the free tier and
-  55 days by default on the paid one.
+  55 days by default on the paid one. `$provider->deleteVideo($jobId)` has Google delete it sooner;
+  the job cannot be read after that.
 - The finished clip arrives inside the job, base64-encoded. `videoStatus()` on a completed job is
   therefore as large a download as `fetchVideo()`, and reading a clip takes about three times its
   size in memory.
