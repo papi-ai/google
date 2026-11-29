@@ -26,6 +26,7 @@ use PapiAI\Core\Exception\AuthenticationException;
 use PapiAI\Core\Exception\ProviderException;
 use PapiAI\Core\Exception\RateLimitException;
 use PapiAI\Core\Exception\UnknownEffortException;
+use PapiAI\Core\Http\Timeouts;
 use PapiAI\Core\JobStatus;
 use PapiAI\Core\Message;
 use PapiAI\Core\Response;
@@ -166,12 +167,14 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @param string $defaultModel   Gemini model to use when not specified in options
      * @param int    $defaultMaxTokens Maximum output tokens when not specified in options
      * @param Effort|null $defaultEffort Thinking effort when none is given per call
+     * @param Timeouts $timeouts How long to wait on the network
      */
     public function __construct(
         private readonly string $apiKey,
         private readonly string $defaultModel = self::MODEL_3_8_FLASH,
         private readonly int $defaultMaxTokens = 8192,
         private readonly ?Effort $defaultEffort = null,
+        private readonly Timeouts $timeouts = new Timeouts(),
     ) {
     }
 
@@ -647,8 +650,10 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
                 'x-goog-api-key: ' . $this->apiKey,
             ],
         ]);
+        $this->timeouts->applyTo($ch);
 
         $response = curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
@@ -1298,8 +1303,10 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
                 'x-goog-api-key: ' . $this->apiKey,
             ],
         ]);
+        $this->timeouts->applyTo($ch);
 
         $response = curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
@@ -1345,8 +1352,10 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
                 'Content-Type: application/json',
             ],
         ]);
+        $this->timeouts->applyTo($ch);
 
         $response = curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
@@ -1470,8 +1479,10 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
                 return strlen($data);
             },
         ]);
+        $this->timeouts->applyToStream($ch);
 
         curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
 
         yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), curl_error($ch), $buffer);
     }

@@ -194,6 +194,28 @@ can use a couple of hundred tokens at the default effort, so a small ceiling can
 answer: with `outputSchema`, what comes back is then cut-off prose rather than JSON.
 `$response->isTruncated()` reports it; raise `maxTokens` or lower `effort`.
 
+## Timeouts
+
+A call is given up on after 10 seconds without a connection, or 600 seconds in all. A stream has
+no total: it is given up on after 300 seconds of silence instead, so a long answer is never cut for
+being long. Either way the provider throws `PapiAI\Core\Exception\TimeoutException`, a
+`ProviderException`.
+
+```php
+use PapiAI\Core\Http\Timeouts;
+use PapiAI\Google\GoogleProvider;
+
+$provider = new GoogleProvider(
+    apiKey: $apiKey,
+    timeouts: new Timeouts(connect: 5, total: 120, idle: 60),
+);
+```
+
+By name, the settings are `connect_timeout`, `timeout` and `stream_idle_timeout`, in seconds.
+
+`editImage()` fetches its source image without cURL, so that one download is bound by PHP's own
+`default_socket_timeout` (60 seconds unless changed) and not by these settings.
+
 ## Creating It by Name
 
 An application that picks its provider from configuration can build this one without naming
