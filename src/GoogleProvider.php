@@ -19,6 +19,7 @@ use PapiAI\Core\Contracts\EmbeddingProviderInterface;
 use PapiAI\Core\Contracts\ImageProviderInterface;
 use PapiAI\Core\Contracts\NamedToolSelectableInterface;
 use PapiAI\Core\Contracts\ProviderInterface;
+use PapiAI\Core\Contracts\TransportInterface;
 use PapiAI\Core\Contracts\VideoProviderInterface;
 use PapiAI\Core\Effort;
 use PapiAI\Core\EmbeddingResponse;
@@ -26,6 +27,9 @@ use PapiAI\Core\Exception\AuthenticationException;
 use PapiAI\Core\Exception\ProviderException;
 use PapiAI\Core\Exception\RateLimitException;
 use PapiAI\Core\Exception\UnknownEffortException;
+use PapiAI\Core\Http\CurlTransport;
+use PapiAI\Core\Http\HttpRequest;
+use PapiAI\Core\Http\ProviderTransport;
 use PapiAI\Core\Http\Timeouts;
 use PapiAI\Core\JobStatus;
 use PapiAI\Core\Message;
@@ -49,7 +53,8 @@ use RuntimeException;
  *
  * Chat, streaming, tools, structured output, image and video generation go through the
  * Interactions API; embeddings keep their own endpoint. Authentication is the x-goog-api-key header.
- * All HTTP is done with ext-curl directly, with no HTTP abstraction layer.
+ * All HTTP goes through core's transport,
+ * which uses ext-curl unless another is given.
  *
  * Supported model families:
  *
@@ -160,6 +165,8 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     /** @var array<string, string> tool name by call id, which a function_result item must name */
     private array $callNames = [];
 
+    private readonly ProviderTransport $http;
+
     /**
      * Create a new Google Gemini provider instance.
      *
@@ -168,6 +175,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @param int    $defaultMaxTokens Maximum output tokens when not specified in options
      * @param Effort|null $defaultEffort Thinking effort when none is given per call
      * @param Timeouts $timeouts How long to wait on the network
+     * @param TransportInterface|null $transport What carries the requests; a CurlTransport with those timeouts unless given
      */
     public function __construct(
         private readonly string $apiKey,
@@ -175,7 +183,9 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
         private readonly int $defaultMaxTokens = 8192,
         private readonly ?Effort $defaultEffort = null,
         private readonly Timeouts $timeouts = new Timeouts(),
+        ?TransportInterface $transport = null,
     ) {
+        $this->http = new ProviderTransport($this->getName(), $transport ?? new CurlTransport($timeouts));
     }
 
     /**
@@ -187,7 +197,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error, or a request option cannot be honoured
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function chat(array $messages, array $options = []): Response
     {
@@ -316,7 +326,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws ProviderException       When more than one image is asked for, or the API returns an error
      * @throws AuthenticationException When the API key is invalid (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function generateImage(string $prompt, array $options = []): array
     {
@@ -457,7 +467,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When an option cannot be honoured, or generation fails or outlasts pollTimeoutSeconds
-     * @throws RuntimeException        When a cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function generateVideo(string $prompt, array $options = []): VideoResponse
     {
@@ -512,7 +522,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When an option cannot be honoured, or the API returns an error or no id
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function startVideo(string $prompt, array $options = []): string
     {
@@ -540,7 +550,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error, such as an unknown id
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function videoStatus(string $jobId): JobStatus
     {
@@ -557,7 +567,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the job is unfinished, failed, or holds no video
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function fetchVideo(string $jobId): VideoResponse
     {
@@ -572,7 +582,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error, such as an unknown id
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function deleteVideo(string $jobId): void
     {
@@ -600,7 +610,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     }
 
     /**
-     * Send a synchronous GET request to the Gemini API via cURL.
+     * Send a synchronous GET request to the Gemini API.
      *
      * Used to read a video job. Protected so test doubles can stub it.
      *
@@ -611,15 +621,15 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     protected function getRequest(string $url): array
     {
-        return $this->sendWithoutABody($url, []);
+        return $this->sendWithoutABody($url, 'GET');
     }
 
     /**
-     * Send a synchronous DELETE request to the Gemini API via cURL.
+     * Send a synchronous DELETE request to the Gemini API.
      *
      * Used to delete a video job. Protected so test doubles can stub it.
      *
@@ -628,44 +638,24 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     protected function deleteRequest(string $url): void
     {
-        $this->sendWithoutABody($url, [CURLOPT_CUSTOMREQUEST => 'DELETE']);
+        $this->sendWithoutABody($url, 'DELETE');
     }
 
     /**
-     * @param array<int, mixed> $method The cURL options that pick the method, none for a GET
-     *
      * @return array<array-key, mixed> The decoded answer, empty when Google sends none
      */
-    private function sendWithoutABody(string $url, array $method): array
+    private function sendWithoutABody(string $url, string $method): array
     {
-        $ch = curl_init($url);
-
-        curl_setopt_array($ch, $method + [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => [
-                'x-goog-api-key: ' . $this->apiKey,
-            ],
-        ]);
-        $this->timeouts->applyTo($ch);
-
-        $response = curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '') {
-            throw new RuntimeException("Google API request failed: {$error}");
-        }
-
-        $data = json_decode((string) $response, true);
+        $answer = $this->http->send(new HttpRequest($method, $url, ['x-goog-api-key: ' . $this->apiKey]));
+        $data = json_decode($answer->body, true);
         $data = is_array($data) ? $data : null;
 
-        if ($httpCode >= 400) {
-            $this->throwForStatusCode($httpCode, $data);
+        if ($answer->status >= 400) {
+            $this->throwForStatusCode($answer->status, $data);
         }
 
         return $data ?? [];
@@ -689,7 +679,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function embed(string|array $input, array $options = []): EmbeddingResponse
     {
@@ -1274,7 +1264,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     }
 
     /**
-     * Send a synchronous POST request to the Gemini API via cURL.
+     * Send a synchronous POST request to the Gemini API.
      *
      * Encodes the payload as JSON, sends it to the given URL, and decodes the
      * JSON response. Delegates error handling to throwForStatusCode() for any
@@ -1288,31 +1278,18 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails (network error, timeout, etc.)
+     * @throws RuntimeException        When the request gets no answer
      */
     protected function request(string $url, array $payload): array
     {
-        $ch = curl_init($url);
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'x-goog-api-key: ' . $this->apiKey,
-            ],
-        ]);
-        $this->timeouts->applyTo($ch);
-
-        $response = curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '') {
-            throw new RuntimeException("Google API request failed: {$error}");
-        }
+        $answer = $this->http->send(new HttpRequest(
+            'POST',
+            $url,
+            ['Content-Type: application/json', 'x-goog-api-key: ' . $this->apiKey],
+            (string) json_encode($payload),
+        ));
+        $response = $answer->body;
+        $httpCode = $answer->status;
 
         $data = json_decode($response, true);
 
@@ -1324,7 +1301,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     }
 
     /**
-     * Send a synchronous POST request to the Gemini embedding API via cURL.
+     * Send a synchronous POST request to the Gemini embedding API.
      *
      * Functionally identical to request() but kept separate so test doubles
      * can independently stub embedding vs. generation endpoints. Protected
@@ -1338,30 +1315,13 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      * @throws AuthenticationException When the API key is invalid (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails (network error, timeout, etc.)
+     * @throws RuntimeException        When the request gets no answer
      */
     protected function embeddingRequest(array $payload, string $url): array
     {
-        $ch = curl_init($url);
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-            ],
-        ]);
-        $this->timeouts->applyTo($ch);
-
-        $response = curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '') {
-            throw new RuntimeException("Google API request failed: {$error}");
-        }
+        $answer = $this->http->send(new HttpRequest('POST', $url, ['Content-Type: application/json'], (string) json_encode($payload)));
+        $response = $answer->body;
+        $httpCode = $answer->status;
 
         $data = json_decode($response, true);
 
@@ -1463,33 +1423,29 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      */
     protected function streamRequest(string $url, array $payload): Generator
     {
-        $ch = curl_init($url);
+        $stream = $this->http->stream(new HttpRequest(
+            'POST',
+            $url,
+            ['Content-Type: application/json', 'x-goog-api-key: ' . $this->apiKey],
+            (string) json_encode($payload),
+        ));
 
-        $buffer = '';
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'x-goog-api-key: ' . $this->apiKey,
-            ],
-            CURLOPT_WRITEFUNCTION => function ($ch, $data) use (&$buffer) {
-                $buffer .= $data;
+        if ($stream->status >= 400) {
+            yield from $this->eventsIn($stream->status, '', $stream->body());
 
-                return strlen($data);
-            },
-        ]);
-        $this->timeouts->applyToStream($ch);
+            return;
+        }
 
-        curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-
-        yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), curl_error($ch), $buffer);
+        foreach ($stream->lines() as $line) {
+            yield from $this->eventsIn($stream->status, '', $line);
+        }
     }
 
     /**
      * The events of a streamed response, or the failure that came in their place: a request
      * that never reached the API, or one it refused.
+     *
+     * @param string $transportError Deprecated: the transport reports a request that got no answer, so nothing is passed here
      *
      * @return Generator<int, array<array-key, mixed>>
      *

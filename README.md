@@ -226,6 +226,10 @@ By name, the settings are `connect_timeout`, `timeout` and `stream_idle_timeout`
 `editImage()` fetches its source image without cURL, so that one download is bound by PHP's own
 `default_socket_timeout` (60 seconds unless changed) and not by these settings.
 
+The requests themselves go through core's `TransportInterface`. Pass `transport:` to the constructor
+to stand in for the network in a test; see
+[The Transport](https://github.com/papi-ai/papi-core#the-transport) in papi-core.
+
 ## Creating It by Name
 
 An application that picks its provider from configuration can build this one without naming
