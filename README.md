@@ -44,9 +44,11 @@ GoogleProvider::MODEL_3_6_FLASH      // 'gemini-3.6-flash'
 GoogleProvider::MODEL_3_5_FLASH_LITE // 'gemini-3.5-flash-lite'
 GoogleProvider::MODEL_3_1_PRO        // 'gemini-3.1-pro-preview'
 GoogleProvider::MODEL_3_FLASH        // 'gemini-3-flash-preview'
-GoogleProvider::MODEL_2_5_PRO        // 'gemini-2.5-pro'
-GoogleProvider::MODEL_2_5_FLASH      // 'gemini-2.5-flash'
+GoogleProvider::MODEL_2_5_FLASH_LITE // 'gemini-2.5-flash-lite'
 ```
+
+Constants for models that Google has retired, or has given a shutdown date, are still here and
+marked `@deprecated` with that date and the model to use instead.
 
 ### Image generation and editing
 
@@ -55,7 +57,6 @@ GoogleProvider::MODEL_3_1_FLASH_IMAGE      // 'gemini-3.1-flash-image' (default)
 GoogleProvider::MODEL_NANO_BANANA_2_1      // 'gemini-nano-banana-2.1'
 GoogleProvider::MODEL_3_1_FLASH_LITE_IMAGE // 'gemini-3.1-flash-lite-image'
 GoogleProvider::MODEL_3_PRO_IMAGE          // 'gemini-3-pro-image'
-GoogleProvider::MODEL_2_5_FLASH_IMAGE      // 'gemini-2.5-flash-image'
 ```
 
 The Imagen constants are still here but every one of them is `@deprecated`: the Imagen line
@@ -65,8 +66,7 @@ image models above.
 ### Embeddings
 
 ```php
-GoogleProvider::MODEL_EMBEDDING_2   // 'gemini-embedding-2' (default, 3072 dimensions)
-GoogleProvider::MODEL_EMBEDDING_001 // 'gemini-embedding-001'
+GoogleProvider::MODEL_EMBEDDING_2 // 'gemini-embedding-2' (default, 3072 dimensions)
 ```
 
 Pass `dimensions` (768, 1536 or 3072) to truncate the vector.

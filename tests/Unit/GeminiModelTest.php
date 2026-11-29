@@ -66,4 +66,19 @@ describe('GeminiModel', function () {
         expect(GeminiModel::Omni12Flash->isDeprecated())->toBeFalse();
         expect(GeminiModel::Flash38->isDeprecated())->toBeFalse();
     });
+
+    it('knows the ones Google has given a shutdown date, and what replaces each', function (GeminiModel $model, string $date, GeminiModel $replacement) {
+        expect($model->isDeprecated())->toBeTrue();
+        expect($model->retiredOn())->toBe($date);
+        expect($model->replacement())->toBe($replacement);
+        expect($replacement->isDeprecated())->toBeFalse();
+    })->with([
+        'Gemini 2.0 Flash' => [GeminiModel::Flash20, '2026-06-01', GeminiModel::Flash36],
+        'Gemini 2.0 Flash-Lite' => [GeminiModel::Flash20Lite, '2026-06-01', GeminiModel::Flash35Lite],
+        'Gemini 2.5 Pro' => [GeminiModel::Pro25, '2026-12-01', GeminiModel::Flash38],
+        'Gemini 2.5 Flash' => [GeminiModel::Flash25, '2026-12-01', GeminiModel::Flash35Lite],
+        'Gemini 3.1 Flash-Lite' => [GeminiModel::Flash31Lite, '2027-05-07', GeminiModel::Flash35Lite],
+        'Gemini 2.5 Flash Image' => [GeminiModel::Flash25Image, '2027-03-15', GeminiModel::Flash31LiteImage],
+        'Gemini Embedding 001' => [GeminiModel::Embedding001, '2028-05-14', GeminiModel::Embedding2],
+    ]);
 });
