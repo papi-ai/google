@@ -18,38 +18,37 @@ use PapiAI\Core\VideoResponse;
 use PapiAI\Google\GoogleProvider;
 
 /**
- * Test subclass that stubs the HTTP + sleep seams for Veo unit testing.
+ * Stands in for the network: records what is sent and answers from a script.
  */
-class TestableVeoProvider extends GoogleProvider
+class TestableVideoProvider extends GoogleProvider
 {
-    public string $lastUrl = '';
-    public array $lastPayload = [];
-    public array $startResponse = ['name' => 'models/veo-3.1-generate-preview/operations/abc123'];
+    /** @var list<string> */
+    public array $urls = [];
 
-    /** @var array<int, array> Queue of getRequest() responses, consumed in order */
-    public array $pollResponses = [];
-    public string $fakeVideoBytes = 'fake-video-binary';
-    public bool $downloadShouldFail = false;
+    /** @var list<array<string, mixed>> */
+    public array $payloads = [];
+
+    /** @var array<string, mixed> */
+    public array $startResponse = ['id' => 'v1_job', 'status' => 'in_progress'];
+
+    /** @var list<array<string, mixed>> answers to the job being read, consumed in order */
+    public array $jobResponses = [];
+
     public int $pauseCalls = 0;
 
     protected function request(string $url, array $payload): array
     {
-        $this->lastUrl = $url;
-        $this->lastPayload = $payload;
+        $this->urls[] = $url;
+        $this->payloads[] = $payload;
 
         return $this->startResponse;
     }
 
     protected function getRequest(string $url): array
     {
-        $this->lastUrl = $url;
+        $this->urls[] = $url;
 
-        return array_shift($this->pollResponses) ?? [];
-    }
-
-    protected function downloadVideo(string $uri): string|false
-    {
-        return $this->downloadShouldFail ? false : $this->fakeVideoBytes;
+        return array_shift($this->jobResponses) ?? [];
     }
 
     protected function pause(int $seconds): void
@@ -58,172 +57,236 @@ class TestableVeoProvider extends GoogleProvider
     }
 }
 
+/**
+ * @param array<string, mixed> $with
+ *
+ * @return array<string, mixed>
+ */
+function finishedVideoJob(string $bytes = 'clip-bytes', array $with = []): array
+{
+    return $with + [
+        'id' => 'v1_job',
+        'status' => 'completed',
+        'model' => 'gemini-omni-1.2-flash',
+        'usage' => ['total_output_tokens' => 5793],
+        'response_format' => ['type' => 'video', 'duration' => '3s'],
+        'steps' => [
+            ['type' => 'user_input', 'content' => [['type' => 'text', 'text' => 'a cat surfing']]],
+            ['type' => 'thought', 'signature' => 'abc'],
+            ['type' => 'model_output', 'content' => [
+                ['type' => 'video', 'mime_type' => 'video/mp4', 'data' => base64_encode($bytes)],
+            ]],
+        ],
+    ];
+}
+
 describe('GoogleProvider video generation', function () {
     beforeEach(function () {
-        $this->provider = new TestableVeoProvider('test-api-key');
+        $this->provider = new TestableVideoProvider('test-api-key');
     });
 
-    describe('capabilities', function () {
-        it('implements VideoProviderInterface', function () {
-            expect($this->provider)->toBeInstanceOf(VideoProviderInterface::class);
-        });
-
-        it('supports video generation', function () {
-            expect($this->provider->supportsVideoGeneration())->toBeTrue();
-        });
+    it('implements VideoProviderInterface and supports video generation', function () {
+        expect($this->provider)->toBeInstanceOf(VideoProviderInterface::class);
+        expect($this->provider->supportsVideoGeneration())->toBeTrue();
     });
 
     describe('startVideo', function () {
-        it('posts to the predictLongRunning endpoint and returns the operation name', function () {
+        it('starts a background interaction on Gemini Omni and returns its id', function () {
             $jobId = $this->provider->startVideo('a cat surfing');
 
-            expect($jobId)->toBe('models/veo-3.1-generate-preview/operations/abc123');
-            expect($this->provider->lastUrl)
-                ->toContain('veo-3.1-generate-preview:predictLongRunning')
-                ->toContain('key=test-api-key');
-            expect($this->provider->lastPayload['instances'][0]['prompt'])->toBe('a cat surfing');
+            expect($jobId)->toBe('v1_job');
+            expect($this->provider->urls)->toBe(['https://generativelanguage.googleapis.com/v1beta/interactions']);
+            expect($this->provider->payloads[0])->toBe([
+                'model' => 'gemini-omni-1.2-flash',
+                'input' => 'a cat surfing',
+                'background' => true,
+                'response_format' => ['type' => 'video'],
+            ]);
         });
 
-        it('passes generation parameters and an image seed', function () {
-            $this->provider->startVideo('a dog', [
+        it('sends the shape, length and resolution asked for', function () {
+            $this->provider->startVideo('vineyards at sunrise', [
                 'aspectRatio' => '16:9',
                 'durationSeconds' => 8,
-                'negativePrompt' => 'blurry',
-                'image' => 'base64seed',
+                'resolution' => '1080p',
             ]);
 
-            $payload = $this->provider->lastPayload;
-            expect($payload['parameters']['aspectRatio'])->toBe('16:9');
-            expect($payload['parameters']['durationSeconds'])->toBe(8);
-            expect($payload['parameters']['negativePrompt'])->toBe('blurry');
-            expect($payload['instances'][0]['image']['bytesBase64Encoded'])->toBe('base64seed');
+            expect($this->provider->payloads[0]['response_format'])->toBe([
+                'type' => 'video',
+                'aspect_ratio' => '16:9',
+                'duration' => '8s',
+                'resolution' => '1080p',
+            ]);
         });
+
+        it('sends an image ahead of the prompt', function (array $options, string $mimeType) {
+            $this->provider->startVideo('bring this drawing to life', $options);
+
+            expect($this->provider->payloads[0]['input'])->toBe([
+                ['type' => 'image', 'data' => 'base64seed', 'mime_type' => $mimeType],
+                ['type' => 'text', 'text' => 'bring this drawing to life'],
+            ]);
+        })->with([
+            'a PNG unless told otherwise' => [['image' => 'base64seed'], 'image/png'],
+            'the type it is given' => [['image' => 'base64seed', 'imageMimeType' => 'image/jpeg'], 'image/jpeg'],
+        ]);
 
         it('honours a custom model', function () {
-            $this->provider->startVideo('a bird', ['model' => GoogleProvider::MODEL_VEO_3_1]);
+            $this->provider->startVideo('a bird', ['model' => 'gemini-omni-2-flash']);
 
-            expect($this->provider->lastUrl)->toContain('veo-3.1-generate-preview:predictLongRunning');
+            expect($this->provider->payloads[0]['model'])->toBe('gemini-omni-2-flash');
         });
 
-        it('throws when no operation name is returned', function () {
-            $this->provider->startResponse = [];
+        it('refuses an option Gemini Omni has no equivalent for', function (array $options, string $message) {
+            expect(fn () => $this->provider->startVideo('a dog', $options))->toThrow(ProviderException::class, $message);
+            expect($this->provider->payloads)->toBe([]);
+        })->with([
+            'a negative prompt' => [['negativePrompt' => 'blurry'], 'Gemini Omni takes no "negativePrompt". Say what to leave out in the prompt itself.'],
+            'a frame rate of its own' => [['fps' => 30], 'Gemini Omni films at 24 frames per second, so "fps" of 30 cannot be honoured.'],
+        ]);
 
-            expect(fn () => $this->provider->startVideo('x'))->toThrow(ProviderException::class);
+        it('accepts the one frame rate there is', function () {
+            $this->provider->startVideo('a dog', ['fps' => 24]);
+
+            expect($this->provider->payloads[0]['response_format'])->toBe(['type' => 'video']);
+        });
+
+        it('throws when Google returns no job id', function () {
+            $this->provider->startResponse = ['status' => 'in_progress'];
+
+            expect(fn () => $this->provider->startVideo('x'))
+                ->toThrow(ProviderException::class, 'Google did not return a job ID for the video.');
         });
     });
 
     describe('videoStatus', function () {
-        it('reports running while the operation is not done', function () {
-            $this->provider->pollResponses = [['done' => false]];
+        it('reads the job by its id', function () {
+            $this->provider->jobResponses = [['id' => 'v1_job', 'status' => 'in_progress']];
 
-            $status = $this->provider->videoStatus('operations/abc');
+            $status = $this->provider->videoStatus('v1_job');
 
-            expect($status->isRunning())->toBeTrue();
-            expect($this->provider->lastUrl)->toContain('operations/abc');
+            expect($status->jobId)->toBe('v1_job');
+            expect($this->provider->urls)->toBe(['https://generativelanguage.googleapis.com/v1beta/interactions/v1_job']);
         });
 
-        it('reports completed when the operation is done', function () {
-            $this->provider->pollResponses = [['done' => true]];
+        it('keeps an id from reaching any other path', function () {
+            $this->provider->jobResponses = [['status' => 'in_progress']];
 
-            expect($this->provider->videoStatus('operations/abc')->isCompleted())->toBeTrue();
+            $this->provider->videoStatus('../models?x=1');
+
+            expect($this->provider->urls[0])->toEndWith('/interactions/..%2Fmodels%3Fx%3D1');
         });
 
-        it('reports failed and carries the error message', function () {
-            $this->provider->pollResponses = [['error' => ['message' => 'quota exceeded']]];
+        it('reports running while Google is still at work', function () {
+            $this->provider->jobResponses = [['id' => 'v1_job', 'status' => 'in_progress']];
 
-            $status = $this->provider->videoStatus('operations/abc');
+            expect($this->provider->videoStatus('v1_job')->isRunning())->toBeTrue();
+        });
+
+        it('reports completed once the video is ready', function () {
+            $this->provider->jobResponses = [finishedVideoJob()];
+
+            $status = $this->provider->videoStatus('v1_job');
+
+            expect($status->isCompleted())->toBeTrue();
+            expect($status->error)->toBeNull();
+        });
+
+        it('reports failed and says why', function (array $job, string $error) {
+            $this->provider->jobResponses = [$job];
+
+            $status = $this->provider->videoStatus('v1_job');
 
             expect($status->isFailed())->toBeTrue();
-            expect($status->error)->toBe('quota exceeded');
-        });
+            expect($status->error)->toBe($error);
+        })->with([
+            'with the reason Google gives' => [['status' => 'failed', 'error' => ['code' => 'resource_exhausted', 'message' => 'Quota exceeded']], 'Quota exceeded'],
+            'with the state when there is no reason' => [['status' => 'cancelled'], 'Google ended the job as "cancelled".'],
+            'for a state no video job can leave' => [['status' => 'requires_action'], 'Google ended the job as "requires_action".'],
+            'for an answer without a state' => [[], 'Google ended the job as "unknown".'],
+        ]);
     });
 
     describe('fetchVideo', function () {
-        it('downloads the clip from a returned uri', function () {
-            $this->provider->pollResponses = [[
-                'done' => true,
-                'response' => ['generateVideoResponse' => ['generatedSamples' => [
-                    ['video' => ['uri' => 'https://files.test/clip']],
-                ]]],
-            ]];
+        it('returns the clip with its type, model, length and usage', function () {
+            $this->provider->jobResponses = [finishedVideoJob('clip-bytes')];
 
-            $video = $this->provider->fetchVideo('models/veo-3.1-generate-preview/operations/abc');
+            $video = $this->provider->fetchVideo('v1_job');
 
             expect($video)->toBeInstanceOf(VideoResponse::class);
-            expect($video->data)->toBe('fake-video-binary');
-            expect($video->uri)->toBe('https://files.test/clip');
-            expect($video->model)->toBe('veo-3.1-generate-preview');
+            expect($video->data)->toBe('clip-bytes');
+            expect($video->uri)->toBeNull();
+            expect($video->mimeType)->toBe('video/mp4');
+            expect($video->model)->toBe('gemini-omni-1.2-flash');
+            expect($video->durationSeconds)->toBe(3.0);
+            expect($video->usage)->toBe(['total_output_tokens' => 5793]);
         });
 
-        it('decodes inline base64 video bytes', function () {
-            $this->provider->pollResponses = [[
-                'done' => true,
-                'response' => ['generateVideoResponse' => ['generatedSamples' => [
-                    ['video' => ['bytesBase64Encoded' => base64_encode('inline-clip'), 'mimeType' => 'video/webm']],
-                ]]],
-            ]];
+        it('leaves the length unknown when Google does not echo one', function () {
+            $this->provider->jobResponses = [finishedVideoJob('clip-bytes', ['response_format' => ['type' => 'video']])];
 
-            $video = $this->provider->fetchVideo('operations/abc');
-
-            expect($video->data)->toBe('inline-clip');
-            expect($video->mimeType)->toBe('video/webm');
+            expect($this->provider->fetchVideo('v1_job')->durationSeconds)->toBeNull();
         });
 
-        it('falls back to a uri-only response when the download fails', function () {
-            $this->provider->downloadShouldFail = true;
-            $this->provider->pollResponses = [[
-                'done' => true,
-                'response' => ['generateVideoResponse' => ['generatedSamples' => [
-                    ['video' => ['uri' => 'https://files.test/clip']],
-                ]]],
-            ]];
+        it('throws while the job is still running', function () {
+            $this->provider->jobResponses = [['id' => 'v1_job', 'status' => 'in_progress']];
 
-            $video = $this->provider->fetchVideo('operations/abc');
-
-            expect($video->hasData())->toBeFalse();
-            expect($video->uri)->toBe('https://files.test/clip');
+            expect(fn () => $this->provider->fetchVideo('v1_job'))
+                ->toThrow(ProviderException::class, 'Video job "v1_job" is not complete yet.');
         });
 
-        it('throws when the job is not complete', function () {
-            $this->provider->pollResponses = [['done' => false]];
+        it('throws with the reason when the job failed', function () {
+            $this->provider->jobResponses = [['status' => 'failed', 'error' => ['message' => 'Quota exceeded.']]];
 
-            expect(fn () => $this->provider->fetchVideo('operations/abc'))->toThrow(ProviderException::class);
+            expect(fn () => $this->provider->fetchVideo('v1_job'))
+                ->toThrow(ProviderException::class, 'Video job "v1_job" failed: Quota exceeded.');
         });
 
-        it('throws when no video is present', function () {
-            $this->provider->pollResponses = [['done' => true, 'response' => []]];
+        it('throws with what the model said when it made no video', function () {
+            $this->provider->jobResponses = [finishedVideoJob('', ['steps' => [
+                ['type' => 'model_output', 'content' => [['type' => 'text', 'text' => 'I cannot film that.']]],
+            ]])];
 
-            expect(fn () => $this->provider->fetchVideo('operations/abc'))->toThrow(ProviderException::class);
+            expect(fn () => $this->provider->fetchVideo('v1_job'))
+                ->toThrow(ProviderException::class, 'Google returned no video for job "v1_job": I cannot film that.');
+        });
+
+        it('throws when a finished job holds nothing at all', function () {
+            $this->provider->jobResponses = [['id' => 'v1_job', 'status' => 'completed']];
+
+            expect(fn () => $this->provider->fetchVideo('v1_job'))
+                ->toThrow(ProviderException::class, 'Google returned no video for job "v1_job".');
         });
     });
 
     describe('generateVideo (blocking)', function () {
-        it('polls until done and returns the finished clip', function () {
-            $this->provider->pollResponses = [
-                ['done' => false],
-                ['done' => true],
-                ['done' => true, 'response' => ['generateVideoResponse' => ['generatedSamples' => [
-                    ['video' => ['uri' => 'https://files.test/clip']],
-                ]]]],
+        it('waits for the job and returns the clip from the answer that finished it', function () {
+            $this->provider->jobResponses = [
+                ['id' => 'v1_job', 'status' => 'in_progress'],
+                ['id' => 'v1_job', 'status' => 'in_progress'],
+                finishedVideoJob('clip-bytes'),
             ];
 
-            $video = $this->provider->generateVideo('a cat surfing');
+            $video = $this->provider->generateVideo('a cat surfing', ['durationSeconds' => 3]);
 
-            expect($video->data)->toBe('fake-video-binary');
-            expect($this->provider->pauseCalls)->toBe(1);
+            expect($video->data)->toBe('clip-bytes');
+            expect($this->provider->pauseCalls)->toBe(2);
+            expect($this->provider->jobResponses)->toBe([]);
+            expect($this->provider->payloads[0]['response_format'])->toBe(['type' => 'video', 'duration' => '3s']);
         });
 
         it('throws when generation fails', function () {
-            $this->provider->pollResponses = [['error' => ['message' => 'safety block']]];
+            $this->provider->jobResponses = [['status' => 'failed', 'error' => ['message' => 'Blocked by the safety filter']]];
 
-            expect(fn () => $this->provider->generateVideo('x'))->toThrow(ProviderException::class);
+            expect(fn () => $this->provider->generateVideo('x'))
+                ->toThrow(ProviderException::class, 'Video job "v1_job" failed: Blocked by the safety filter.');
         });
 
-        it('throws when polling exceeds the timeout', function () {
-            $this->provider->pollResponses = [['done' => false]];
+        it('throws when the job outlasts the time allowed', function () {
+            $this->provider->jobResponses = [['id' => 'v1_job', 'status' => 'in_progress']];
 
             expect(fn () => $this->provider->generateVideo('x', ['pollTimeoutSeconds' => 0]))
-                ->toThrow(ProviderException::class);
+                ->toThrow(ProviderException::class, 'Video job "v1_job" was still running after 0 seconds.');
         });
     });
 });

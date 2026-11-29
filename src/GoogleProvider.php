@@ -44,10 +44,10 @@ use RuntimeException;
  * Bridges PapiAI's core types (Message, Response, ToolCall) with Google's Generative Language
  * API, handling format conversion in both directions. Supports chat completions, streaming,
  * tool calling with thought signatures, vision (multimodal), structured JSON output, image
- * generation and editing, video generation via Veo, and text embeddings.
+ * generation and editing, video generation with Gemini Omni, and text embeddings.
  *
- * Chat, streaming, tools, structured output and image generation go through the Interactions
- * API; embeddings and Veo keep their own endpoints. Authentication is the x-goog-api-key header.
+ * Chat, streaming, tools, structured output, image and video generation go through the
+ * Interactions API; embeddings keep their own endpoint. Authentication is the x-goog-api-key header.
  * All HTTP is done with ext-curl directly, with no HTTP abstraction layer.
  *
  * Supported model families:
@@ -68,7 +68,7 @@ use RuntimeException;
  *   - gemini-3-pro-image, gemini-2.5-flash-image
  *
  * Video generation:
- *   - veo-3.1-generate-preview, veo-3.1-lite-generate-preview
+ *   - gemini-omni-1.2-flash
  *
  * @see https://ai.google.dev/gemini-api/docs
  *
@@ -130,12 +130,16 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     /** @deprecated Imagen 3 is already shut down. Use MODEL_3_1_FLASH_IMAGE. */
     public const IMAGEN_EDIT = GeminiModel::ImagenEdit->value;
 
-    // Veo model aliases for video generation
+    // Video generation, as a background job on the Interactions API. Veo left the Gemini API
+    // and its predictLongRunning endpoint went with it.
+    public const MODEL_OMNI_1_2_FLASH = GeminiModel::Omni12Flash->value;
+    /** @deprecated Shut down 22 October 2026; requests fail. Use MODEL_OMNI_1_2_FLASH. */
     public const MODEL_VEO_3_1 = GeminiModel::Veo31->value;
+    /** @deprecated Shut down 22 October 2026; requests fail. Use MODEL_OMNI_1_2_FLASH. */
     public const MODEL_VEO_3_1_LITE = GeminiModel::Veo31Lite->value;
-    /** @deprecated Shut down 30 June 2026; requests fail. Use MODEL_VEO_3_1. */
+    /** @deprecated Shut down 30 June 2026; requests fail. Use MODEL_OMNI_1_2_FLASH. */
     public const MODEL_VEO_3 = GeminiModel::Veo3->value;
-    /** @deprecated Shut down 30 June 2026; requests fail. Use MODEL_VEO_3_1. */
+    /** @deprecated Shut down 30 June 2026; requests fail. Use MODEL_OMNI_1_2_FLASH. */
     public const MODEL_VEO_2 = GeminiModel::Veo2->value;
 
     /**
@@ -411,7 +415,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     /**
      * Whether this provider supports video generation from text prompts.
      *
-     * Supported via Google's Veo model family through the predictLongRunning endpoint.
+     * Supported by Gemini Omni, run as a background job on the Interactions API.
      *
      * @return bool Always true for Google
      */
@@ -421,10 +425,10 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     }
 
     /**
-     * Generate a video from a text prompt using Google's Veo API, blocking until ready.
+     * Generate a video from a text prompt with Gemini Omni, blocking until it is ready.
      *
-     * Submits the request, then polls the long-running operation with exponential backoff
-     * (1s doubling up to 10s) until Veo finishes, and returns the finished clip.
+     * Starts the job, then reads it with exponential backoff (1s doubling up to 10s) until Google
+     * has finished, and returns the clip from the answer that reported it finished.
      *
      * @param string $prompt Descriptive text prompt for video generation
      * @param array{
@@ -437,39 +441,33 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
      *     imageMimeType?: string,
      *     negativePrompt?: string,
      *     pollTimeoutSeconds?: int,
-     * } $options Generation options (image = base64 seed for image-to-video)
+     * } $options Generation options (see startVideo() for what each one accepts)
      *
-     * @return VideoResponse The generated video (bytes downloaded when a URI is returned)
+     * @return VideoResponse The generated video, with its bytes
      *
-     * @throws AuthenticationException When the API key is invalid (HTTP 401)
+     * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
-     * @throws ProviderException       When generation fails or times out
+     * @throws ProviderException       When an option cannot be honoured, or generation fails or outlasts pollTimeoutSeconds
      * @throws RuntimeException        When a cURL request itself fails
      */
     public function generateVideo(string $prompt, array $options = []): VideoResponse
     {
-        $jobId = $this->startVideo($prompt, $options);
         $timeoutSeconds = $options['pollTimeoutSeconds'] ?? 300;
+        unset($options['pollTimeoutSeconds']);
+        $jobId = $this->startVideo($prompt, $options);
         $delaySeconds = 1;
         $waited = 0;
 
         while (true) {
-            $status = $this->videoStatus($jobId);
+            $job = $this->videoJob($jobId);
 
-            if ($status->isCompleted()) {
-                return $this->fetchVideo($jobId);
-            }
-
-            if ($status->isFailed()) {
-                throw new ProviderException(
-                    sprintf('Veo video generation failed: %s.', $status->error ?? 'unknown error'),
-                    $this->getName(),
-                );
+            if (!$job->status()->isRunning()) {
+                return $job->video();
             }
 
             if ($waited >= $timeoutSeconds) {
                 throw new ProviderException(
-                    sprintf('Veo video generation timed out after %d seconds.', $timeoutSeconds),
+                    sprintf('Video job "%s" was still running after %d seconds.', $jobId, $timeoutSeconds),
                     $this->getName(),
                 );
             }
@@ -481,204 +479,85 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     }
 
     /**
-     * Submit a Veo video generation request and return the operation name immediately.
+     * Start a video job on Gemini Omni and return its id at once.
      *
-     * @param string $prompt  Descriptive text prompt for video generation
-     * @param array  $options Generation options (see generateVideo())
+     * The job is a background interaction, which Google stores until it expires (a day on the free
+     * tier, 55 days by default on the paid one), prompt and video included.
      *
-     * @return string The long-running operation name, used as the job identifier
+     * @param string $prompt Descriptive text prompt for video generation
+     * @param array{
+     *     model?: string,
+     *     aspectRatio?: string,
+     *     durationSeconds?: int,
+     *     resolution?: string,
+     *     fps?: int,
+     *     image?: string,
+     *     imageMimeType?: string,
+     *     negativePrompt?: string,
+     * } $options aspectRatio is "16:9" or "9:16"; durationSeconds is 3 to 15 whole seconds (10 when
+     *            left out); resolution is "360p", "720p", "1080p" or "4k"; image is a base64 image the
+     *            prompt says how to use. fps other than 24 and negativePrompt are refused.
      *
-     * @throws AuthenticationException When the API key is invalid (HTTP 401)
+     * @return string The interaction id, used as the job identifier
+     *
+     * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
-     * @throws ProviderException       When the API returns an error or no operation name
+     * @throws ProviderException       When an option cannot be honoured, or the API returns an error or no id
      * @throws RuntimeException        When the cURL request itself fails
      */
     public function startVideo(string $prompt, array $options = []): string
     {
-        $model = $options['model'] ?? self::MODEL_VEO_3_1;
-        $payload = $this->buildVideoPayload($prompt, $options);
+        $request = new VideoRequest($options['model'] ?? self::MODEL_OMNI_1_2_FLASH, $prompt, $options);
+        $interaction = $this->request($this->interactionsUrl(), $request->toPayload());
+        $jobId = $interaction['id'] ?? null;
 
-        $url = self::API_BASE . "/{$model}:predictLongRunning?key={$this->apiKey}";
-        $response = $this->request($url, $payload);
-
-        $name = $response['name'] ?? '';
-
-        if ($name === '') {
-            throw new ProviderException('Veo did not return an operation name.', $this->getName());
+        if (!is_string($jobId) || $jobId === '') {
+            throw new ProviderException('Google did not return a job ID for the video.', $this->getName());
         }
 
-        return $name;
+        return $jobId;
     }
 
     /**
-     * Poll the status of a submitted Veo video generation job.
+     * Read the status of a video job.
      *
-     * @param string $jobId The operation name returned by startVideo()
+     * Google sends the finished clip with the status of a completed job, so this call is as
+     * large as fetchVideo() once the job is done.
      *
-     * @return JobStatus Current status (running until Veo reports done, then completed/failed)
+     * @param string $jobId The id returned by startVideo()
      *
-     * @throws AuthenticationException When the API key is invalid (HTTP 401)
+     * @return JobStatus Running, completed, or failed with the reason in its error
+     *
+     * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
-     * @throws ProviderException       When the API returns any other error
+     * @throws ProviderException       When the API returns any other error, such as an unknown id
      * @throws RuntimeException        When the cURL request itself fails
      */
     public function videoStatus(string $jobId): JobStatus
     {
-        $operation = $this->getRequest($this->operationUrl($jobId));
-
-        if (isset($operation['error'])) {
-            return new JobStatus($jobId, JobStatus::FAILED, null, $operation['error']['message'] ?? 'unknown error');
-        }
-
-        if (($operation['done'] ?? false) === true) {
-            return new JobStatus($jobId, JobStatus::COMPLETED);
-        }
-
-        return new JobStatus($jobId, JobStatus::RUNNING);
+        return $this->videoJob($jobId)->status();
     }
 
     /**
-     * Retrieve the finished video for a completed Veo job.
+     * Retrieve the finished video of a completed job.
      *
-     * @param string $jobId The operation name returned by startVideo()
+     * @param string $jobId The id returned by startVideo()
      *
-     * @return VideoResponse The generated video (bytes downloaded when a URI is returned)
+     * @return VideoResponse The generated video, with its bytes
      *
-     * @throws AuthenticationException When the API key is invalid (HTTP 401)
+     * @throws AuthenticationException When the API key is invalid, missing or blocked
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
-     * @throws ProviderException       When the job is unfinished, failed, or returned no video
+     * @throws ProviderException       When the job is unfinished, failed, or holds no video
      * @throws RuntimeException        When the cURL request itself fails
      */
     public function fetchVideo(string $jobId): VideoResponse
     {
-        $operation = $this->getRequest($this->operationUrl($jobId));
-
-        if (isset($operation['error'])) {
-            throw new ProviderException(
-                sprintf('Veo video generation failed: %s.', $operation['error']['message'] ?? 'unknown error'),
-                $this->getName(),
-            );
-        }
-
-        if (($operation['done'] ?? false) !== true) {
-            throw new ProviderException(
-                sprintf('Video job "%s" is not complete yet.', $jobId),
-                $this->getName(),
-            );
-        }
-
-        return $this->parseVideoResponse($operation, $jobId);
+        return $this->videoJob($jobId)->video();
     }
 
-    /**
-     * Build the predictLongRunning request body for a Veo generation.
-     *
-     * @param string $prompt  The generation prompt
-     * @param array  $options Generation options (see generateVideo())
-     *
-     * @return array The instances/parameters payload
-     */
-    private function buildVideoPayload(string $prompt, array $options): array
+    private function videoJob(string $jobId): VideoJob
     {
-        $instance = ['prompt' => $prompt];
-
-        if (isset($options['image'])) {
-            $instance['image'] = [
-                'bytesBase64Encoded' => $options['image'],
-                'mimeType' => $options['imageMimeType'] ?? 'image/png',
-            ];
-        }
-
-        $parameters = [];
-        foreach (['aspectRatio', 'durationSeconds', 'negativePrompt', 'fps', 'resolution'] as $key) {
-            if (isset($options[$key])) {
-                $parameters[$key] = $options[$key];
-            }
-        }
-
-        $payload = ['instances' => [$instance]];
-
-        if ($parameters !== []) {
-            $payload['parameters'] = $parameters;
-        }
-
-        return $payload;
-    }
-
-    /**
-     * Extract a VideoResponse from a completed operation payload.
-     *
-     * Handles the several response shapes Veo has used: inline base64 bytes, a
-     * download URI, or a Cloud Storage URI. When only a URI is present the bytes
-     * are downloaded so callers receive a usable clip.
-     *
-     * @param array  $operation The completed long-running operation payload
-     * @param string $jobId     The operation name (used to infer the model)
-     *
-     * @return VideoResponse The generated video
-     *
-     * @throws ProviderException When the payload contains no video
-     */
-    private function parseVideoResponse(array $operation, string $jobId): VideoResponse
-    {
-        $model = $this->videoModelFromOperation($jobId);
-        $samples = $operation['response']['generateVideoResponse']['generatedSamples']
-            ?? $operation['response']['generateVideoResponse']['generatedVideos']
-            ?? $operation['response']['videos']
-            ?? [];
-
-        foreach ($samples as $sample) {
-            $video = $sample['video'] ?? $sample;
-
-            if (isset($video['bytesBase64Encoded'])) {
-                $bytes = base64_decode($video['bytesBase64Encoded'], true);
-
-                if ($bytes !== false) {
-                    return new VideoResponse($bytes, null, $video['mimeType'] ?? 'video/mp4', $model);
-                }
-            }
-
-            $uri = $video['uri'] ?? $video['gcsUri'] ?? null;
-
-            if ($uri !== null) {
-                $bytes = $this->downloadVideo($uri);
-
-                if ($bytes !== false) {
-                    return new VideoResponse($bytes, $uri, 'video/mp4', $model);
-                }
-
-                return VideoResponse::fromUri($uri, $model);
-            }
-        }
-
-        throw new ProviderException(
-            sprintf('Veo returned no video for job "%s".', $jobId),
-            $this->getName(),
-        );
-    }
-
-    /**
-     * Infer the Veo model id from an operation name of the form models/{model}/operations/{id}.
-     *
-     * @param string $jobId The operation name
-     *
-     * @return string The model id, or an empty string when it cannot be determined
-     */
-    private function videoModelFromOperation(string $jobId): string
-    {
-        if (preg_match('#models/([^/]+)/#', $jobId, $matches) === 1) {
-            return $matches[1];
-        }
-
-        return '';
-    }
-
-    /**
-     * Build the poll URL for a long-running operation name.
-     */
-    private function operationUrl(string $jobId): string
-    {
-        return self::API_ROOT . '/' . ltrim($jobId, '/') . "?key={$this->apiKey}";
+        return new VideoJob($jobId, $this->getRequest($this->interactionsUrl() . '/' . rawurlencode($jobId)));
     }
 
     /**
@@ -694,9 +573,9 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
     /**
      * Send a synchronous GET request to the Gemini API via cURL.
      *
-     * Used to poll long-running operations. Protected so test doubles can stub it.
+     * Used to read a video job. Protected so test doubles can stub it.
      *
-     * @param string $url Full API endpoint URL including query parameters
+     * @param string $url Full API endpoint URL
      *
      * @return array Decoded JSON response body
      *
@@ -712,7 +591,7 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
+                'x-goog-api-key: ' . $this->apiKey,
             ],
         ]);
 
@@ -728,38 +607,6 @@ class GoogleProvider implements ProviderInterface, ImageProviderInterface, Embed
 
         if ($httpCode >= 400) {
             $this->throwForStatusCode($httpCode, $data);
-        }
-
-        return $data;
-    }
-
-    /**
-     * Download the generated video bytes from a Veo file URI.
-     *
-     * The Gemini file URI requires the API key. Protected so test doubles can stub it.
-     *
-     * @param string $uri The video file URI returned by the operation
-     *
-     * @return string|false Raw video bytes, or false when the download fails
-     */
-    protected function downloadVideo(string $uri): string|false
-    {
-        $separator = str_contains($uri, '?') ? '&' : '?';
-        $url = $uri . $separator . 'key=' . $this->apiKey;
-
-        $ch = curl_init($url);
-
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true,
-        ]);
-
-        $data = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '' || $httpCode >= 400 || !is_string($data)) {
-            return false;
         }
 
         return $data;
